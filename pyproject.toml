@@ -75,6 +75,14 @@ obs = [
 im = [
     "lark-oapi>=1.0",
 ]
+# 任务事件流（GET /api/obs/tasks/{task_id}/events，AG-UI 1.0 over SSE）。
+# 端点本身按 env 开关（GRAPE_OBS_TASK_EVENTS_*）默认关闭；但开关打开后仍需要这个
+# 包，否则只拿到 501。历史上它只写在 requirements.txt 里，而镜像从 pyproject 装
+# （Issue #699 Phase 0 已把安装源切到 pyproject），于是任何镜像都缺包 ——
+# 运维照着 help/usage/server-environment-variables.md 配好变量也永远打不通。
+obs-stream = [
+    "ag-ui-protocol>=1.0,<2",
+]
 # AgentSphere cloud sandbox SDK (optional, lazy import)
 agentsphere = [
     "e2b==2.42.0",
@@ -147,7 +155,7 @@ dev = [
 ]
 # All optional features (equivalent to old requirements.txt)
 all = [
-    "grape[mysql,obs,im]",
+    "grape[mysql,obs,im,obs-stream]",
 ]
 # All + dev (full local development)
 all-dev = [

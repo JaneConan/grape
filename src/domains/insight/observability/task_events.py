@@ -29,8 +29,8 @@ import os
 from datetime import datetime, timezone
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
-try:  # 依赖已声明（requirements.txt ag-ui-protocol），但精简
-    # 部署缺装时模块仍可导入（路由注册不受影响），端点在路由层结构化 501 降级。
+try:  # 依赖在 pyproject 的 `obs-stream` extra 里（镜像按 `.[mysql,obs,im,obs-stream]`
+    # 安装）。缺包时模块仍可导入（路由注册不受影响），端点在路由层结构化 501 降级。
     from ag_ui.core import (
         PROTOCOL_VERSION,
         RunFinishedEvent,

@@ -192,8 +192,8 @@ async def obs_task_events_sse(task_id: str, request: Request,
         log.warning(f"obs/tasks/{task_id}/events authz failed user={user.get('id')}: {e}")
         raise HTTPException(status_code=500, detail={"code": 500, "message": "events failed"})
     if not te.ag_ui_available():
-        # ag-ui-protocol 未安装（requirements 已声明；个别精简环境缺装时端点
-        # 结构化降级 501，不炸进程。
+        # ag-ui-protocol 未安装（pyproject 的 `obs-stream` extra 会装；精简环境手工
+        # 裁掉时端点结构化降级 501，不炸进程。
         raise HTTPException(
             status_code=501, detail={
                 "code": 501,

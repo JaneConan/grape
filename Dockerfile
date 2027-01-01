@@ -30,9 +30,11 @@ WORKDIR /build
 COPY pyproject.toml ./
 
 # mysql / obs / im 是生产运行所需（MySQL 后端、OBS 对象存储、飞书 IM）。
+# obs-stream 是任务事件流（/api/obs/tasks/{id}/events）的 AG-UI 依赖；端点默认由
+# env 关闭，但镜像里必须先有包，否则运维打开开关后只会拿到 501。
 # 装到 /install 前缀，下一阶段整体搬入 /usr/local；不用 -e，避免镜像里留 .pth
 # 与可编辑安装的构建产物。
-RUN pip install --prefix=/install ".[mysql,obs,im]"
+RUN pip install --prefix=/install ".[mysql,obs,im,obs-stream]"
 
 ############################
 # Stage 2：前端产物
