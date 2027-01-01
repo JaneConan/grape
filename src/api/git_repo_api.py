@@ -5542,19 +5542,35 @@ def _pr_read_precheck(owner: str, repo: str, number, user: dict, p: str,
         _status, _st = None, {}
     if _status:
         _missing = str(_st.get("status") or "") == _prl.PR_STATUS_MISSING
+        try:
+            _retry_after = 0 if _missing else _prl.retry_after_seconds(_st)
+        except Exception:
+            _retry_after = 0
         _detail = {
             "code": _status,
             "error_code": "PR_MISSING" if _missing else "PR_READ_BACKOFF",
             "reason": "pr_missing" if _missing else "pr_read_backoff",
             "resource": "pull_request",
             "pr_number": str(number),
+            "retry_after_seconds": _retry_after,
             "message": ("PR resource marked missing; polling stops until reset/rebind"
                         if _missing else
-                        "PR resource permanently missing; request short-circuited "
-                        "during resource backoff"),
+                        # 注意别写成 permanently：这一支恰恰是"非永久缺失"的退避窗口，
+                        # 永久缺失走上面那支。文案写反会让排查方向整体跑偏。
+                        "PR resource temporarily unreadable: upstream answered with a "
+                        "resource-absence status and reads are short-circuited for the "
+                        "remaining backoff window (see Retry-After). It is NOT deleted; "
+                        "retry after the window elapses."),
         }
-        _headers = {"X-Grape-PR-Missing": "1"} if _missing else None
-        raise HTTPException(status_code=_status, detail=_detail, headers=_headers)
+        # 永久缺失带判据头便于客户端缓存；退避期带剩余秒数，让"等一会再来"可执行。
+        _headers = {}
+        if _missing:
+            _headers["X-Grape-PR-Missing"] = "1"
+        elif _retry_after > 0:
+            _headers["X-Grape-PR-Backoff"] = str(_retry_after)
+            _headers["Retry-After"] = str(_retry_after)
+        raise HTTPException(status_code=_status, detail=_detail,
+                            headers=_headers or None)
     try:
         _backoff_status = _breaker.caller_backoff_status(
             _rk, operation="issue_read")

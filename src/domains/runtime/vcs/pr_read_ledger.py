@@ -376,6 +376,23 @@ def pr_read_blocked_status(repo_key: Any, pr_number: Any, caller: Any,
     return status if blocked else None
 
 
+def retry_after_seconds(st: dict, *, now: Optional[datetime] = None) -> int:
+    """退避窗口的剩余秒数（无退避 / 永久缺失 → 0）。
+
+    路由层据此给出 ``Retry-After`` 与 ``X-Grape-PR-Backoff``：调用方需要知道
+    「等多久再试」，否则一个**暂时**不可读的 PR 与一个**已删除**的 PR 在响应上
+    完全同形（都是 404），前端只能显示「PR 不存在」。
+
+    取整风格为向上取整 + 1 秒，避免返回 0 让调用方立刻重试、又立刻撞回墙上。
+    """
+    if not st:
+        return 0
+    if str(st.get("status") or "") == PR_STATUS_MISSING:
+        return 0
+    remain = float(st.get("next_probe_at") or 0) - _now_ts(now)
+    return int(remain) + 1 if remain > 0 else 0
+
+
 def blocked_pr_read(repo_key: Any, pr_number: Any, caller: Any, operation: Any, *,
                     now: Optional[datetime] = None) -> tuple[Optional[int], dict]:
     st = state(repo_key, pr_number, caller, operation)
