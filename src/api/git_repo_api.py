@@ -1067,15 +1067,77 @@ def _validate_comment_number(number, label: str, provider: str) -> None:
         "message": f"{label} 编号必须是正整数（实际：{number!r}）"})
 
 
-def _provider(user: dict = Depends(get_current_user_or_api_key)) -> str:
-    """Git provider（gitcode/github）：由认证 token 的 repo_key 前缀派生，不接受调用方参数。
+def _provider_from_registry(owner: str, repo: str) -> str:
+    """按 URL 里的 owner/repo 反查托管登记，得出该仓真实平台前缀。
 
-    单一信息源：token 签发时 repo_key 即带前缀（gitcode:/github:），
-    不需要也不再接受 X-Git-Provider / provider query——消除双信息源错配
+    只在 token 没有 repo_key 时兜底：用户级 JWT / API Key 不带仓上下文，
+    必须由 managed_repos 的登记行告诉我们是 gitlab 还是 gitcode。
+    未登记时返回空串，交由调用方决定报错，**不臆测默认平台**——裸
+    ``repo_key_candidates`` 探针在无登记行时会退回 gitcode: 默认前缀，
+    那是"猜"而不是"登记事实"。
+    """
+    from src.kernel.repo_key import parse_repo_key, repo_key_candidates
+
+    candidates = tuple(repo_key_candidates(f"{owner}/{repo}"))
+    if not candidates:
+        return ""
+    try:
+        from src.kernel.bulk_read import reader
+
+        with reader("mgmt") as conn:
+            # 按候选顺序逐个探，先命中先采信：`IN (...) LIMIT 1` 不保证顺序，
+            # 同名仓跨平台并存时会随机落到另一平台行，把 provider 定错。
+            for cand in candidates:
+                row = conn.execute(
+                    "SELECT repo_key FROM managed_repos WHERE repo_key = ? LIMIT 1",
+                    (cand,)).fetchone()
+                if row and row[0]:
+                    return parse_repo_key(str(row[0]))[0]
+    except _DB_ERRORS as e:
+        log.debug(f"git_repo_api: provider registry probe failed ({owner}/{repo}): {e}")
+        return ""
+    return ""
+
+
+def _provider(request: Request = None,
+              user: dict = Depends(get_current_user_or_api_key)) -> str:
+    """Git provider：token 的 repo_key 前缀优先，其次按路径 owner/repo 反查登记。
+
+    会话/Worker token 签发时 repo_key 已带前缀（gitcode:/github:/gitlab:），
+    这是最可信的单一来源，不接受 X-Git-Provider / provider query
     （见 docs/weekly-02/git-repo-provider-from-token-design.md）。
+
+    但用户级 JWT 与用户级 API Key **没有** repo_key。旧实现在这种情况下取
+    ``parse_repo_key("")[0]``，而 ``parse_repo_key`` 对空串直接返回
+    ``("gitcode", "", "")``——默认前缀就藏在这里，后面的 ``or "gitcode"``
+    根本没有生效机会。于是 GitLab/Gitee 私有化部署上 /api/git-repo/* 整族
+    都以 424 CREDENTIAL_NOT_CONFIGURED 失败（报"未配置可用的 gitcode token"），
+    而这些端点在 CLI 与 agent 侧是常规入口。
+
+    此处改为：只有 token 确实带 repo_key 才采信其前缀；否则按 managed_repos
+    登记反查；查不到就明确 400，不再静默假装是 gitcode。
     """
     from src.kernel.repo_key import parse_repo_key
-    p = parse_repo_key(user.get("repo_key") or "")[0] or "gitcode"
+
+    raw_repo_key = str(user.get("repo_key") or "").strip()
+    p = parse_repo_key(raw_repo_key)[0] if raw_repo_key else ""
+    if not p and request is not None:
+        owner = str(request.path_params.get("owner") or "")
+        repo = str(request.path_params.get("repo") or "")
+        # `/api/repos/{provider}:{owner}/{repo}/...` 的路径前缀约定与 mgmt 侧一致，
+        # 这里同样认：调用方显式带前缀时以它为准，不必依赖托管登记。
+        if ":" in owner:
+            _prefix = owner.split(":", 1)[0].strip().lower()
+            if _is_supported_provider(_prefix):
+                p = _prefix
+        if not p and owner and repo:
+            p = _provider_from_registry(owner.strip(), repo)
+    if not p:
+        raise HTTPException(status_code=400, detail={
+            "code": 400, "error_code": "provider_undetermined",
+            "message": ("无法判定该仓库所属代码托管平台：当前凭据不含仓库上下文，"
+                        "且该 owner/repo 未在托管登记中。请先完成仓库登记，"
+                        "或改用携带 repo_key 的会话/仓库级凭据。")})
     if not _is_supported_provider(p):
         raise HTTPException(status_code=403, detail={"code": 403, "message": f"Git provider 未接入: {p}"})
     return p
@@ -5239,6 +5301,11 @@ def delete_issue_comment(owner: str, repo: str, number: int | str, comment_id: s
 def list_pulls(owner: str, repo: str, state: str = Query("open"),
                page: int = Query(1, ge=1), per_page: int = Query(50, ge=1, le=100),
                user: dict = Depends(get_current_user_or_api_key), p: str = Depends(_provider)):
+    # 与 list_issues 同一处遗漏的方言翻译：GitLab/GitCode 的 MR/PR 列表用
+    # `opened` 而不是 `open`。漏翻时上游直接 400 "state does not have a valid
+    # value"，而网关把它当成调用方参数错误原样回吐——私有化 GitLab 上
+    # 列 PR 永远失败。
+    state = translate_query_state(p, state)
     return _vcs_req(p, "GET", _vcs_url(owner, repo, "/pulls",
                                         {"state": state, "page": page, "per_page": per_page}, p),
                     _repo_token(owner, repo, user, p))

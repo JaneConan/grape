@@ -40,18 +40,34 @@ def _card(provider: str):
 
 
 def module_for(provider: str):
-    if provider in _MODULES:
-        _report_module_fallback(provider, _caller_context())
-        return _MODULES[provider]
+    """provider → 模块视图：API_BASE 取自平台卡，方言行为取自内置模块。
+
+    顺序很关键：**先看卡，再看内置模块**。内置 provider（gitcode/github/gitee/
+    gitlab）的 api_base 是写死的模块级常量（如 gitlab 的
+    ``https://gitlab.com/api/v4``）。旧实现 ``if provider in _MODULES`` 直接
+    return，把平台卡整段跳过——私有化部署里 ``grape_t_repo_platforms`` 明明登记了
+    ``gitlab → http://10.2.14.111:8929/api/v4``，请求却被拼到公网 gitlab.com：
+    私有仓路径外泄到互联网，且上游 404 被当成"仓库不存在"。
+
+    ``FamilyProviderModule`` 本来就是为这件事准备的（``API_BASE`` 用卡的、
+    其余属性 ``__getattr__`` 透传内置方言模块），只是没被走到。
+    """
     card = _card(provider)
     if card is not None and getattr(card, "resources", None):
         from .card_module import card_module_for
         return card_module_for(card)
-    if card is not None:
-        _family = _MODULES.get(str(getattr(card, "dialect", "") or ""))
+    if card is not None and str(getattr(card, "api_base", "") or "").strip():
+        # 方言模块优先按 provider 精确取：卡上的 dialect 是"方言家族"
+        # （如 gitcode 的 dialect=github），直接用它会丢掉 gitcode 自己的
+        # PATH_MAP / repo_segment，把 gitcode 打回 GitHub 语义。
+        _family = (_MODULES.get(provider)
+                   or _MODULES.get(str(getattr(card, "dialect", "") or "")))
         if _family is not None:
             from .family_module import family_module_for
             return family_module_for(card, _family)
+    if provider in _MODULES:
+        _report_module_fallback(provider, _caller_context())
+        return _MODULES[provider]
     return None
 
 
