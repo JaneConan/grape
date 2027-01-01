@@ -4238,6 +4238,11 @@ def create_milestone(owner: str, repo: str, body: MilestoneCreateBody,
     payload = {k: v for k, v in
                {"title": body.title, "description": body.description,
                 "due_on": due_on}.items() if v != ""}
+    # 中性体走方言翻译：GitLab 的到期日字段是 due_date，直接发 due_on 会被上游
+    # 当作未知参数静默忽略（创建成功但 due_date 为 null）。无该 rule 的平台
+    # apply_rules 原样返回，行为零变更。
+    payload = translate_inbound(p, "milestones", "create", payload,
+                                {"owner_repo": f"{owner}/{repo}"})
     try:
         data = _vcs_req(p, "POST", _vcs_url(owner, repo, "/milestones", None, p),
                         _repo_token(owner, repo, user, p), payload)

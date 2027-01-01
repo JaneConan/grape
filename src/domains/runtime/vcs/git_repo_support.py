@@ -25,19 +25,28 @@ from src.domains.runtime.vcs.providers import _MODULES as _PROVIDER_MODULES
 
 
 def _provider_module(provider: str):
-    """provider → 模块消费面（代码模块优先；纯配卡平台走通用垫片；无则 None）。
+    """provider → 模块消费面（平台卡优先；内置代码模块兜底）。
 
     统一入口：URL/凭据/契约开关消费全部经此取模块，避免逐处 `_PROVIDER_MODULES[p]`
     KeyError 或平台名字面量分支（台阶3：卡驱动平台与代码模块同消费面）。
+
+    这里**不能**先 `_PROVIDER_MODULES.get(provider)` 命中即返回：内置模块的
+    ``API_BASE`` 是写死的公网常量（gitlab → ``https://gitlab.com/api/v4``），
+    提前返回会让 ``grape_t_repo_platforms`` 里登记的自建地址彻底失效。
+    实测私有化部署上 ``api_base=http://10.2.14.111:8929/api/v4`` 的 GitLab 卡
+    被无视，私有仓路径连同凭据一起被发往公网 gitlab.com
+    （``GET https://gitlab.com/api/v4/projects/root%2Fgrape-demo/branches``）。
+    ``providers.module_for`` 已经实现了「API_BASE 取卡、方言透传内置模块」，
+    所以统一交给它，兜底再回静态表。
     """
-    mod = _PROVIDER_MODULES.get(provider)
-    if mod is not None:
-        return mod
     try:
         from src.domains.runtime.vcs.providers import module_for
-        return module_for(provider)
-    except Exception:
-        return None
+        mod = module_for(provider)
+        if mod is not None:
+            return mod
+    except Exception as e:
+        log.warning(f"provider module resolve failed ({provider}): {e}")
+    return _PROVIDER_MODULES.get(provider)
 
 
 def _strip_owner_prefix(provider: str, owner: str) -> str:

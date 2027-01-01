@@ -99,6 +99,22 @@ def test_unknown_provider_without_card_is_none(monkeypatch):
     assert vcs_providers.module_for("nosuchvcs") is None
 
 
+def test_git_repo_support_picks_card_api_base(monkeypatch):
+    """消费面必须走卡：`git_repo_support._provider_module` 是 URL 拼装的唯一入口。
+
+    它原本也先查内置静态表并命中即返回，于是 `module_for` 的修复被绕过，
+    上游仍然是 gitlab.com。这条用例钉住这条链路。
+    """
+    from src.domains.runtime.vcs import git_repo_support
+
+    _use_card(monkeypatch, _Card("gitlab", "http://10.2.14.111:8929/api/v4", "gitlab"))
+    mod = git_repo_support._provider_module("gitlab")
+    assert mod.API_BASE == "http://10.2.14.111:8929/api/v4"
+    url = git_repo_support._vcs_url("root", "grape-demo", "/branches", {"state": "opened"}, "gitlab")
+    assert url.startswith("http://10.2.14.111:8929/api/v4/projects/"), url
+    assert "gitlab.com" not in url, url
+
+
 # ------------------------------------------------------------------- state
 
 
@@ -142,3 +158,125 @@ def test_list_pulls_keeps_github_state_open(monkeypatch):
     # 注意 "state=opened" 里也含 "state=open" 子串，必须显式排除
     assert "state=opened" not in seen["url"], seen["url"]
     assert "state=open&" in seen["url"] or seen["url"].endswith("state=open"), seen["url"]
+
+
+# ------------------------------------------------------- repository/ 路径方言
+
+
+def test_gitlab_branches_go_under_repository_segment():
+    """GitLab 的 branches 在 /repository/branches 下，不是项目级 /branches。
+
+    实测（真实私有 GitLab + 真实 PAT）：
+      GET /projects/root%2Fgrape-demo/branches            → 404 {"error":"404 Not Found"}
+      GET /projects/root%2Fgrape-demo/repository/branches → 200 [{"name":"main",...}]
+    """
+    from src.domains.runtime.vcs import git_repo_support
+
+    url = git_repo_support._vcs_url("root", "grape-demo", "/branches", {"per_page": 50}, "gitlab")
+    assert "/repository/branches" in url, url
+    assert "/projects/root%2Fgrape-demo/repository/branches" in url, url
+
+
+def test_gitlab_commits_go_under_repository_segment():
+    from src.domains.runtime.vcs import git_repo_support
+
+    url = git_repo_support._vcs_url("root", "grape-demo", "/commits", {"per_page": 20}, "gitlab")
+    assert "/projects/root%2Fgrape-demo/repository/commits" in url, url
+
+
+def test_gitlab_pulls_still_map_to_merge_requests():
+    """加了新映射不能把已有的 /pulls → /merge_requests 挤掉。"""
+    from src.domains.runtime.vcs import git_repo_support
+
+    url = git_repo_support._vcs_url("root", "grape-demo", "/pulls", {"state": "opened"}, "gitlab")
+    assert url.endswith("/merge_requests?state=opened"), url
+
+
+def test_github_branches_keep_native_path():
+    """GitHub / GitCode 侧路径不能跟着变成 /repository/branches。"""
+    from src.domains.runtime.vcs import git_repo_support
+
+    for provider in ("github", "gitcode"):
+        url = git_repo_support._vcs_url("acme", "demo", "/branches", {"per_page": 50}, provider)
+        assert "/repository/" not in url, url
+        assert url.endswith("/branches?per_page=50"), url
+
+
+# -------------------------------------------------- 标签颜色 / 里程碑到期日
+
+
+def test_gitlab_declares_label_color_hash_prefix():
+    """GitLab 只收 `#ff0000`（201），`ff0000` 直接 400，所以必须声明补 `#`。"""
+    from src.domains.runtime.vcs.providers import gitlab as _gitlab
+
+    assert getattr(_gitlab, "LABEL_COLOR_PREFIX_HASH", False) is True
+
+
+def test_label_color_gets_hash_for_gitlab(monkeypatch):
+    """端到端：create_label 发给 GitLab 的 color 必须带 #。"""
+    seen = {}
+
+    monkeypatch.setattr(git_repo_api, "_repo_token", lambda *a, **k: "tok")
+    monkeypatch.setattr(git_repo_api, "_capability_guard", lambda *a, **k: None)
+
+    def _fake_req(provider, method, url, token, body=None):
+        seen["body"] = body
+        return {"id": 1}
+
+    monkeypatch.setattr(git_repo_api, "_vcs_req", _fake_req)
+
+    class _B:
+        name = "smoke"
+        color = "#ff0000"
+
+    git_repo_api.create_label("acme", "demo", _B(), user={"repo_key": "gitlab:acme/demo"}, p="gitlab")
+    assert seen["body"]["color"] == "#ff0000", seen["body"]
+
+
+def test_milestone_due_on_maps_to_due_date_for_gitlab(monkeypatch):
+    """中性名 due_on 必须翻成 GitLab 的 due_date，否则到期日被静默丢弃。"""
+    seen = {}
+
+    monkeypatch.setattr(git_repo_api, "_repo_token", lambda *a, **k: "tok")
+    monkeypatch.setattr(git_repo_api, "_capability_guard", lambda *a, **k: None)
+    monkeypatch.setattr(git_repo_api, "_milestone_due_on",
+                        lambda p, v, required=False: v)
+
+    def _fake_req(provider, method, url, token, body=None):
+        seen["body"] = body
+        return {"id": 1, "iid": 1, "state": "open", "due_date": body.get("due_date")}
+
+    monkeypatch.setattr(git_repo_api, "_vcs_req", _fake_req)
+
+    class _B:
+        title = "smoke"
+        description = ""
+        due_on = "2027-12-31"
+
+    git_repo_api.create_milestone("acme", "demo", _B(), user={"repo_key": "gitlab:acme/demo"}, p="gitlab")
+    assert seen["body"].get("due_date") == "2027-12-31", seen["body"]
+    assert "due_on" not in seen["body"], seen["body"]
+
+
+def test_milestone_payload_unchanged_for_github(monkeypatch):
+    """GitHub 没有 due_date，due_on 必须原样保留。"""
+    seen = {}
+
+    monkeypatch.setattr(git_repo_api, "_repo_token", lambda *a, **k: "tok")
+    monkeypatch.setattr(git_repo_api, "_capability_guard", lambda *a, **k: None)
+    monkeypatch.setattr(git_repo_api, "_milestone_due_on",
+                        lambda p, v, required=False: v)
+
+    def _fake_req(provider, method, url, token, body=None):
+        seen["body"] = body
+        return {"number": 1, "state": "open", "due_on": body.get("due_on")}
+
+    monkeypatch.setattr(git_repo_api, "_vcs_req", _fake_req)
+
+    class _B:
+        title = "smoke"
+        description = ""
+        due_on = "2027-12-31"
+
+    git_repo_api.create_milestone("acme", "demo", _B(), user={"repo_key": "github:acme/demo"}, p="github")
+    assert seen["body"].get("due_on") == "2027-12-31", seen["body"]

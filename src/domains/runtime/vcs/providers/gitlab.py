@@ -9,7 +9,20 @@ UpstreamAPIError = _mgmt_pub.UpstreamAPIError
 
 API_BASE = "https://gitlab.com/api/v4"
 
-PATH_MAP = {"/pulls": "/merge_requests"}
+# GitLab 的仓库资源挂在 /repository/ 下（/projects/:id/repository/branches），
+# 不像 GitHub 直接 /repos/:o/:r/branches。网关的中性路径是 /branches、/commits，
+# 只映射 /pulls 时另两条会打到 /projects/:id/branches —— GitLab 返回 404
+# {"error":"404 Not Found"}，表现为"仓库不存在"，还会被记成 permanent 进 breaker。
+PATH_MAP = {
+    "/pulls": "/merge_requests",
+    "/branches": "/repository/branches",
+    "/commits": "/repository/commits",
+}
+
+# GitLab 的标签颜色必须带 `#`：color="#ff0000" → 201，color="ff0000" → 400
+# {"message":{"color":["must be a valid color code"]}}（实测，同一 PAT、同仓）。
+# create_label 会把 `#` 剥掉再按本标志补回，缺这个声明时 GitLab 上建标签恒 400。
+LABEL_COLOR_PREFIX_HASH = True
 
 
 def commit_tree_path(sha: str) -> str:
@@ -88,6 +101,10 @@ _RULES = {
         "auto_close_issues": {"native": None, "transform": _drop},
         "prune_source_branch": {"native": None, "transform": _drop},
     },
+    # GitLab 里程碑的到期日字段叫 due_date，网关的中性名是 due_on。
+    # 不映射时 due_on 作为未知参数被上游静默忽略，202 创建成功但 due_date 为 null
+    # （实测：POST /milestones {title,due_on} → 201/200，响应 due_date: null）。
+    ("milestones", "create"): {"due_on": "due_date"},
 }
 
 
