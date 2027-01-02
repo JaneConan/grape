@@ -1983,6 +1983,17 @@ def installation_active_row_any(scope: str, key: str, channel_type: str = "") ->
         return installation_active_row(c, scope, key, channel_type)
 
 
+def installation_channel_type_by_app(app_id: str) -> str:
+    if not app_id:
+        return ""
+    with _any_cursor() as c:
+        row = c.execute(
+            "SELECT channel_type FROM grape_t_channel_installation "
+            "WHERE legacy_app_id=? AND status<>'revoked' "
+            "ORDER BY updated_at DESC LIMIT 1", (app_id,)).fetchone()
+    return str(row[0] or "").strip().lower() if row else ""
+
+
 def installation_config_by_app_any(app_id: str, scope: str, key: str) -> str | None:
     with _any_cursor() as c:
         return installation_config_by_app(c, app_id, scope, key)

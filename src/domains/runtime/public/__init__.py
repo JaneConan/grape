@@ -82,6 +82,10 @@ CHAT_ENGINE_UNAVAILABLE_REPLY = (
     "⚠️ 引擎查询失败或无可用引擎，请重试，或在「Workers 设备」页检查引擎接入"
 )
 
+CHAT_EXEC_FAILED_REPLY = (
+    "⚠️ 这次没有跑起来，请重试；反复出现请检查引擎的模型配置"
+)
+
 
 def _rows(cur) -> list[dict[str, Any]]:
     cols = [d[0] for d in (cur.description or [])]
@@ -3902,7 +3906,7 @@ _ANY_QUERIES: dict[str, str] = {
     'repo_im_set_notify': 'UPDATE repo_im_group_binding SET notify_enabled=? WHERE repo_key=?',
     'repo_im_binding_upsert': (
         "INSERT INTO repo_im_group_binding (im_provider, im_chat_id, repo_key, source, bind_by, "
-        "im_app_id) VALUES ('feishu',?,?,?,?,?) "
+        "im_app_id) VALUES (?,?,?,?,?,?) "
         "ON CONFLICT(im_provider, im_chat_id, im_app_id) DO UPDATE SET "
         "repo_key=excluded.repo_key, source=excluded.source, bind_by=excluded.bind_by, "
         "im_app_id=excluded.im_app_id"),
@@ -6672,9 +6676,9 @@ def mark_issue_processing(conv_id: str, user_id, repo_key: str, issue_number) ->
 
 
 def upsert_repo_im_binding(chat_id: str, repo_key: str, source: str, bind_by: str,
-                           app_id: str) -> int:
+                           app_id: str, im_provider: str = "feishu") -> int:
     return exec_any("repo_im_binding_upsert",
-                    (chat_id, repo_key, source, str(bind_by), app_id))
+                    (im_provider or "feishu", chat_id, repo_key, source, str(bind_by), app_id))
 
 
 

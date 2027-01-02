@@ -504,8 +504,9 @@ def set_notify_enabled(repo_key, enabled):
 
 
 def upsert_repo_im_binding(chat_id: str, repo_key: str, source: str,
-                           bind_by: str, app_id: str):
-    _im.upsert_repo_im_binding(chat_id, repo_key, source, bind_by, app_id)
+                           bind_by: str, app_id: str, im_provider: str = "feishu"):
+    _im.upsert_repo_im_binding(chat_id, repo_key, source, bind_by, app_id,
+                               im_provider=im_provider)
 
 
 def _is_constraint_error(exc: Exception) -> bool:

@@ -48,7 +48,7 @@ def _run(num, pending, monkeypatch, bound, upserts):
     monkeypatch.setattr(ha, "_current_bound_repo", lambda chat_id, account, db: bound)
     monkeypatch.setattr(ha, "get_user_id_by_app_id", lambda app_id, sender_id="": 1)
 
-    def _fake_upsert(chat_id, repo_key, source, bind_by, app_id):
+    def _fake_upsert(chat_id, repo_key, source, bind_by, app_id, im_provider="feishu"):
         upserts.append(repo_key)
 
     class _Cursor:

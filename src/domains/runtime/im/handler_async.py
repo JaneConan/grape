@@ -1160,7 +1160,8 @@ async def _bind_repo(ctx, egress, chat_id, msg_id, repo_key, uid_str):
     from src.kernel.session_manager import upsert_repo_im_binding
     uid = get_user_id_by_app_id(ctx.app_id) or 0
     with db_lock:
-        upsert_repo_im_binding(chat_id, repo_key, _im_binding_provider(repo_key), str(uid or ""), ctx.app_id)
+        upsert_repo_im_binding(chat_id, repo_key, _im_binding_provider(repo_key), str(uid or ""), ctx.app_id,
+                               im_provider=_im_channel_provider(ctx.app_id))
         c = db.cursor()
         c.execute("UPDATE chat_conversations SET im_channel_id='' WHERE im_channel_id=?", (chat_id,))
         db.commit()
@@ -1236,7 +1237,8 @@ async def _handle_selection(ctx: "BotContext", egress: "HandlerEgress", chat_id:
                 return
             from src.kernel.session_manager import upsert_repo_im_binding
             with db_lock:
-                upsert_repo_im_binding(chat_id, repo_key, _im_binding_provider(repo_key), str(uid or ""), ctx.app_id)
+                upsert_repo_im_binding(chat_id, repo_key, _im_binding_provider(repo_key), str(uid or ""), ctx.app_id,
+                               im_provider=_im_channel_provider(ctx.app_id))
                 c = db.cursor()
                 c.execute("UPDATE chat_conversations SET im_channel_id='' WHERE im_channel_id=?", (chat_id,))
                 db.commit()
@@ -1575,11 +1577,13 @@ async def process_chat_async(ctx: "BotContext", egress: "HandlerEgress", parsed:
                 log.info(f"Feishu: bind rejected (not managed) repo={repo_key} "
                          f"uid={_bind_uid} chat={chat_id[:20]}")
                 await _send_card_reply(ctx, egress, msg_id,
-                                           _bind_rejected_card(repo_key, unknown_user=not _bind_uid))
+                                           _bind_rejected_card(repo_key, unknown_user=not _bind_uid,
+                                                               channel_type=_channel_type_of(parsed)))
                 return
             try:
                 from src.kernel.session_manager import upsert_repo_im_binding
-                upsert_repo_im_binding(chat_id, repo_key, _im_binding_provider(repo_key), parsed.get("sender_id", ""), account)
+                upsert_repo_im_binding(chat_id, repo_key, _im_binding_provider(repo_key), parsed.get("sender_id", ""), account,
+                    im_provider=_im_channel_provider(account))
                 c = db.cursor()
                 c.execute("UPDATE chat_conversations SET im_channel_id='' WHERE im_channel_id=?", (chat_id,))
                 db.commit()
@@ -1928,6 +1932,9 @@ async def _process_chat_inner_async(ctx: "BotContext", egress: "HandlerEgress",
                                     _CTM.finish_external(
                                         chat_task_id, final_text=_stream_final,
                                         error="" if _stream_exit == 0 else "exit=" + str(_stream_exit))
+                                elif event_type == "error":
+                                    _feishu_error_detail = str(data or "")
+                                    _CTM.publish(chat_task_id, event_type, data)
                                 else:
                                     _CTM.publish(chat_task_id, event_type, data)
                             except Exception as _ce:
@@ -1973,6 +1980,13 @@ async def _process_chat_inner_async(ctx: "BotContext", egress: "HandlerEgress",
                         pass
                 finally:
                     _mu.finish(session_id=new_oc_session_id)
+                    if not _direct_acked:
+                        try:
+                            _CTM.finish_external(
+                                chat_task_id, error=("stream_ended_without_done: "
+                                                     + (_feishu_error_detail or "no terminal event")))
+                        except Exception as _ce:
+                            log.warning(f"[Chat:{ctx.name}] finish chat task failed: {_ce}")
 
         record = {
             "type": "chat", "time": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
@@ -2006,6 +2020,11 @@ async def _process_chat_inner_async(ctx: "BotContext", egress: "HandlerEgress",
                         output = f"⚠️ {_pName} Token 已过期或被撤销，请在设置页重新绑定 Token 后重试。"
                 except Exception as _fe:
                     log.warning(f"[Chat:{ctx.name}] post-exec 401 detect failed: {_fe}")
+
+        if not output and exit_code != 0:
+            from src.domains.runtime.public import CHAT_EXEC_FAILED_REPLY
+            output = CHAT_EXEC_FAILED_REPLY
+            log.warning(f"[Chat:{ctx.name}] empty reply with exit={exit_code}, sending failure notice")
 
         if output == "SKIP":
             log.info("Agent decided to SKIP (no reply needed)")
@@ -2041,6 +2060,17 @@ def _im_binding_provider(repo_key: str) -> str:
     from src.kernel.repo_key import parse_repo_key
     return (parse_repo_key(repo_key)[0] or "gitcode")
 
+_IM_CHANNEL_PROVIDERS = ("feishu", "dingtalk", "wecom", "slack", "telegram", "wechat")
+
+def _im_channel_provider(app_id: str) -> str:
+    try:
+        from src.domains.mgmt.public import installation_channel_type_by_app
+        provider = installation_channel_type_by_app(app_id)
+    except Exception as e:
+        log.warning(f"im channel provider resolve failed app={app_id}: {e}")
+        provider = ""
+    return provider if provider in _IM_CHANNEL_PROVIDERS else "feishu"
+
 def _bind_success_card(repo_key: str) -> Card:
     return Card(
         title="✅ 绑定成功",
@@ -2065,8 +2095,9 @@ def _bind_target_allowed(uid, repo_key: str) -> bool:
         log.warning(f"Feishu: bind target validation failed repo={repo_key} uid={uid}: {e}")
         return False
 
-def _bind_rejected_card(repo_key: str, unknown_user: bool = False) -> Card:
-    _hint = (f"没识别到你的平台身份：先在 {agent_display_name('chat')} 页把这个飞书机器人关联到你的平台账号，"
+def _bind_rejected_card(repo_key: str, unknown_user: bool = False,
+                        channel_type: str = "") -> Card:
+    _hint = (f"没识别到你的平台身份：先在 {agent_display_name('chat')} 页把这个{_channel_display_name(channel_type)}机器人关联到你的平台账号，"
              "再回来发 `/repo`。"
              if unknown_user else
              "发送 `/repo` 从已托管仓库里选一个。")

@@ -304,6 +304,7 @@ class OpenCodeConfigurator(DefaultConfigurator):
         provider_name = "custom-llm" if base_url else "openai"
         opencode_json = {
             "$schema": "https://opencode.ai/config.json",
+            "model": f"{provider_name}/{model}",
             "provider": {
                 provider_name: {
                     "npm": "@ai-sdk/openai-compatible",
